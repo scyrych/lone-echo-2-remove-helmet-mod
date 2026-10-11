@@ -10,8 +10,8 @@
  * Draws whose fingerprint is listed as skip_fp= in helmetmod.ini are dropped.  Ctrl+Alt+F9 toggles
  * the filter on/off while playing.
  *
- * Files next to the DLL:  helmetmod.ini (settings)   helmetmod.log (short diagnostics)
- * Uninstall: delete dinput8.dll, helmetmod.ini and helmetmod.log.
+ * Files next to the DLL:  helmetmod.ini (settings).  No log or other file is ever written.
+ * Uninstall: delete dinput8.dll and helmetmod.ini.
  *
  * NOTE: the fingerprint maths (fpmix and the "args" values in the draw hooks) must stay unchanged,
  * otherwise fingerprints saved by earlier builds stop matching.
@@ -22,7 +22,6 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <stdarg.h>
 
 #define PSO_SLOTS  (1u << 17)
 #define LIST_SLOTS (1u << 14)
@@ -34,19 +33,6 @@ static uint64_t g_skip_fp[MAX_FP];
 static int g_nskip = 0;
 static volatile LONG g_skipped = 0;
 static char g_dir[MAX_PATH];
-static CRITICAL_SECTION g_log_cs;
-static FILE* g_log = NULL;
-
-static void logf_(const char* fmt, ...)
-{
-    if (!g_log) return;
-    EnterCriticalSection(&g_log_cs);
-    SYSTEMTIME t; GetLocalTime(&t);
-    fprintf(g_log, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
-    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
-    fputc('\n', g_log); fflush(g_log);
-    LeaveCriticalSection(&g_log_cs);
-}
 
 /* ---------------------------------------------- pipeline state / list tracking */
 typedef struct { void* volatile key; uint64_t psKey, vsKey; } PsoEntry;   /* key = ID3D12PipelineState* */
@@ -272,48 +258,44 @@ static int patch_slot(void** vtbl, int idx, void* hook, void** orig)
     return 1;
 }
 
-static void patch_list_vtable(void** lvt, const char* what)
+static void patch_list_vtable(void** lvt)
 {
-    int r = 1;
-    r &= patch_slot(lvt, 10, (void*)hk_Reset, (void**)&o_Reset) == 1;
-    r &= patch_slot(lvt, 11, (void*)hk_ClearState, (void**)&o_ClearState) == 1;
-    r &= patch_slot(lvt, 12, (void*)hk_DrawInstanced, (void**)&o_DrawInstanced) == 1;
-    r &= patch_slot(lvt, 13, (void*)hk_DrawIndexedInstanced, (void**)&o_DrawIndexedInstanced) == 1;
-    r &= patch_slot(lvt, 25, (void*)hk_SetPSO, (void**)&o_SetPSO) == 1;
-    logf_("hooks: %s command lists %s", what, r ? "OK" : "PARTIAL");
+    patch_slot(lvt, 10, (void*)hk_Reset, (void**)&o_Reset);
+    patch_slot(lvt, 11, (void*)hk_ClearState, (void**)&o_ClearState);
+    patch_slot(lvt, 12, (void*)hk_DrawInstanced, (void**)&o_DrawInstanced);
+    patch_slot(lvt, 13, (void*)hk_DrawIndexedInstanced, (void**)&o_DrawIndexedInstanced);
+    patch_slot(lvt, 25, (void*)hk_SetPSO, (void**)&o_SetPSO);
 }
 
 static volatile LONG g_hooked = 0;
 
+/* Any failure simply leaves the game untouched (the filter stays inactive). */
 static void install_hooks(void)
 {
     if (InterlockedCompareExchange(&g_hooked, 1, 0) != 0) return;
     HMODULE d3d = LoadLibraryA("d3d12.dll");
     PFN_D3D12CreateDevice create = d3d ? (PFN_D3D12CreateDevice)GetProcAddress(d3d, "D3D12CreateDevice") : NULL;
-    if (!create) { logf_("hooks: d3d12 not available - filter inactive"); return; }
+    if (!create) return;
     void* dev = NULL;
     HRESULT hr = create(NULL, 0xb000 /* FL 11_0 */, &IID_Device, &dev);
-    if (FAILED(hr) || !dev) { logf_("hooks: probe device failed (0x%08lx) - filter inactive", (unsigned long)hr); return; }
+    if (FAILED(hr) || !dev) return;
     void** dvt = *(void***)dev;
 
-    int r1 = patch_slot(dvt, 10, (void*)hk_CreateGfxPSO, (void**)&o_CreateGfxPSO);
-    int r2 = -2;
+    patch_slot(dvt, 10, (void*)hk_CreateGfxPSO, (void**)&o_CreateGfxPSO);
     void* dev2 = NULL;
     if (SUCCEEDED(((PFN_QI)dvt[0])(dev, &IID_Device2, &dev2)) && dev2) {
         void** d2vt = *(void***)dev2;
-        r2 = patch_slot(d2vt, 47, (void*)hk_CreatePSO, (void**)&o_CreatePSO);
+        patch_slot(d2vt, 47, (void*)hk_CreatePSO, (void**)&o_CreatePSO);
         ((PFN_Release)d2vt[2])(dev2);
     }
-    logf_("hooks: pipeline creation graphics=%d stream=%d", r1, r2);
 
-    /* direct and bundle command lists have separate vtables */
-    static const struct { int type; const char* name; } lt[] = { { 0, "direct" }, { 1, "bundle" } };
-    for (int i = 0; i < 2; i++) {
+    /* direct (type 0) and bundle (type 1) command lists have separate vtables */
+    for (int type = 0; type < 2; type++) {
         void *alloc = NULL, *list = NULL;
-        hr = ((PFN_CreateAlloc)dvt[9])(dev, lt[i].type, &IID_Alloc, &alloc);
-        if (SUCCEEDED(hr)) hr = ((PFN_CreateList)dvt[12])(dev, 0, lt[i].type, alloc, NULL, &IID_GfxList, &list);
-        if (FAILED(hr) || !list) { logf_("hooks: %s command list probe failed", lt[i].name); continue; }
-        patch_list_vtable(*(void***)list, lt[i].name);
+        hr = ((PFN_CreateAlloc)dvt[9])(dev, type, &IID_Alloc, &alloc);
+        if (SUCCEEDED(hr)) hr = ((PFN_CreateList)dvt[12])(dev, 0, type, alloc, NULL, &IID_GfxList, &list);
+        if (FAILED(hr) || !list) continue;
+        patch_list_vtable(*(void***)list);
         ((PFN_Release)(*(void***)list)[2])(list);
         ((PFN_Release)(*(void***)alloc)[2])(alloc);
     }
@@ -325,7 +307,7 @@ static void load_ini(void)
 {
     char p[MAX_PATH]; snprintf(p, sizeof p, "%shelmetmod.ini", g_dir);
     FILE* f = fopen(p, "r");
-    if (!f) { logf_("settings: helmetmod.ini not found - nothing to filter"); return; }
+    if (!f) return;                 /* no ini: nothing to filter */
     char line[256];
     while (fgets(line, sizeof line, f)) {
         char* s = line; while (*s == ' ' || *s == '\t') s++;
@@ -335,7 +317,6 @@ static void load_ini(void)
         else if (!_strnicmp(s, "skip_fp=", 8) && g_nskip < MAX_FP) g_skip_fp[g_nskip++] = strtoull(s + 8, NULL, 16);
     }
     fclose(f);
-    logf_("settings: enabled=%d, %d fingerprint(s) to hide", (int)g_enabled, g_nskip);
 }
 
 /* ------------------------------------------------------------ F9 toggle */
@@ -348,7 +329,6 @@ static DWORD WINAPI hotkey_thread(LPVOID unused)
         int down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_F9) & 0x8000);
         if (down && !prev) {
             g_enabled = !g_enabled;
-            logf_("toggle: filter %s (hid %ld draws so far)", g_enabled ? "ON" : "OFF", g_skipped);
             Beep(g_enabled ? 1200 : 500, 150);
         }
         prev = down;
@@ -406,12 +386,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         DisableThreadLibraryCalls(inst);
         GetModuleFileNameA(inst, g_dir, MAX_PATH);
         char* s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
-        InitializeCriticalSection(&g_log_cs);
-        char lp[MAX_PATH]; snprintf(lp, sizeof lp, "%shelmetmod.log", g_dir);
-        g_log = fopen(lp, "w");
         g_pso  = (PsoEntry*)VirtualAlloc(NULL, sizeof(PsoEntry) * PSO_SLOTS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         g_list = (ListEntry*)VirtualAlloc(NULL, sizeof(ListEntry) * LIST_SLOTS, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        logf_("helmetmod release loaded");
         load_ini();
     }
     return TRUE;

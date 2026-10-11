@@ -1,11 +1,9 @@
 helmetmod (release) - hides the Lone Echo 2 helmet/visor frame (OLED burn-in relief)
 
 INSTALL    Close the game, then copy dinput8.dll and helmetmod.ini into ...\ready-at-dawn-lone-echo-2\bin\win10\
-UNINSTALL  Delete dinput8.dll, helmetmod.ini and helmetmod.log from bin\win10. Game data is never modified.
+UNINSTALL  Delete dinput8.dll and helmetmod.ini from bin\win10. Game data is never modified.
 TOGGLE     Hold Ctrl+Alt and press F9: high beep = frame hidden, low beep = original rendering.
 SETTINGS   helmetmod.ini  (enabled=1|0, skip_fp=<hex> ...)
-LOG        helmetmod.log is rewritten on every start; it shows whether the hooks installed ("OK") and the
-           number of hidden draws when you toggle.
 
 HOW IT WORKS
   dinput8.dll proxy (the game loads DirectInput from its own folder). On the first DirectInput8Create
