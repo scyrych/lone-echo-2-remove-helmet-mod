@@ -58,18 +58,22 @@ static PsoEntry* pso_find(void* p)
     return NULL;
 }
 
-static PsoEntry* pso_insert(void* p)
+/* Claim a slot, fill it and publish it all inside the lock, so two threads creating pipelines at the
+ * same time can never end up sharing a slot (which would lose or corrupt a registration). */
+static void pso_register(void* p, uint64_t psKey, uint64_t vsKey)
 {
     while (InterlockedCompareExchange(&g_pso_lock, 1, 0) != 0) YieldProcessor();
     uint32_t i = hptr(p) & (PSO_SLOTS - 1);
-    PsoEntry* e = NULL;
     for (uint32_t n = 0; n < PSO_SLOTS; n++, i = (i + 1) & (PSO_SLOTS - 1)) {
         void* k = g_pso[i].key;
-        if (k == p || !k) { e = &g_pso[i]; break; }
+        if (k == p || !k) {
+            g_pso[i].psKey = psKey;                                  /* fields first ... */
+            g_pso[i].vsKey = vsKey;
+            InterlockedExchangePointer((void* volatile*)&g_pso[i].key, p);   /* ... then publish */
+            break;
+        }
     }
-    if (e && e->key != p) memset(e, 0, sizeof *e);
     InterlockedExchange(&g_pso_lock, 0);
-    return e;
 }
 
 static void list_set(void* l, void* pso)
@@ -118,8 +122,6 @@ static int blob_digest(const void* ptr, size_t size, uint64_t* key)
 /* blobs[0] = VS, blobs[1] = PS (others ignored for naming) */
 static void register_pso(void* pso, const void* const* blobs, const size_t* sizes, int n)
 {
-    PsoEntry* e = pso_insert(pso);
-    if (!e) return;
     uint64_t psKey = 0, vsKey = 0;
     for (int i = 0; i < n; i++) {
         uint64_t k = 0;
@@ -127,8 +129,7 @@ static void register_pso(void* pso, const void* const* blobs, const size_t* size
             if (i == 1) psKey = k; else if (i == 0) vsKey = k; else if (!psKey) psKey = k;
         }
     }
-    e->psKey = psKey; e->vsKey = vsKey;
-    InterlockedExchangePointer((void* volatile*)&e->key, pso);   /* publish last */
+    pso_register(pso, psKey, vsKey);
 }
 
 /* ------------------------------------------------------------- fingerprints */
