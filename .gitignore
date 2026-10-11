@@ -1,0 +1,5 @@
+helmetmod.log
+*.new
+*.exe
+*.obj
+*.pdb
