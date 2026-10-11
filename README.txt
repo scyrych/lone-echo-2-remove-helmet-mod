@@ -15,4 +15,4 @@ HOW IT WORKS
 BUILD      zig cc -target x86_64-windows-gnu -shared -O2 -s -o dinput8.dll helmetmod.c dinput8.def -lkernel32 -luser32
 
 If the frame ever shows up in a scene/state this fingerprint does not cover, the full tool-set with the
-shader search (Ctrl+Alt+F10, review F4, save F8) is in ..\helmetmod-dev-full\.
+shader search (Ctrl+Alt+F10, review F4, save F8) is in ..\lone-echo-2-remove-helmet-mod-full\ (GitHub: lone-echo-2-remove-helmet-mod-full).
